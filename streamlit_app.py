@@ -253,7 +253,7 @@ def chatbot_reply(user_query):
 # Set the title and favicon that appear in the Browser's tab bar.
 st.set_page_config(
     page_title='StackBot',
-    page_icon=':earth_americas:', # This is an emoji shortcode. Could be a URL too.
+    page_icon=':robot:', # This is an emoji shortcode. Could be a URL too.
 )
 
 # Memory-optimized data loading
@@ -262,14 +262,12 @@ def download_from_gcs(bucket_name, source_blob_name, destination_file_name):
     """Downloads a file from GCS if it doesn't exist locally."""
     if not Path(destination_file_name).exists():
         gcs_url = f"https://storage.googleapis.com/{bucket_name}/{source_blob_name}"
-        st.info(f"Downloading {destination_file_name} from GCS...")
         try:
             response = requests.get(gcs_url, stream=True)
             response.raise_for_status()  # Raise an exception for bad status codes
             with open(destination_file_name, "wb") as f:
                 for chunk in response.iter_content(chunk_size=8192):
                     f.write(chunk)
-            st.success(f"✅ Downloaded {destination_file_name}.")
             return True
         except requests.exceptions.RequestException as e:
             st.error(f"Failed to download {destination_file_name}: {e}")
@@ -282,7 +280,7 @@ def load_essential_data():
     # Define GCS bucket and file names
     bucket = "stackbot"
     files_to_download = {
-        "cleaned.csv": "cleaned.csv",
+        "full_cleaned.csv": "Dataset/full_cleaned.csv",
         "sparse_matrix.npz": "Dataset/sparse_matrix.npz",
         "word_to_index.csv": "Dataset/word_to_index.csv",
         "idf.csv": "Dataset/idf.csv",
@@ -300,14 +298,13 @@ def load_essential_data():
 
     # Load data into memory
     try:
-        df = pd.read_csv("cleaned.csv")
+        df = pd.read_csv("Dataset/full_cleaned.csv")
         tf_idf_matrix = load_npz("Dataset/sparse_matrix.npz")
         word_index_df = pd.read_csv('Dataset/word_to_index.csv', keep_default_na=False)
         unique_words = dict(zip(word_index_df['word'], word_index_df['index']))
         idf_df = pd.read_csv('Dataset/idf.csv', keep_default_na=False)
         idf = dict(zip(idf_df['word'], idf_df['idf_score']))
         unique_df = pd.read_csv("Dataset/unique_df.csv")
-        st.success("✅ All datasets loaded successfully.")
         return df, tf_idf_matrix, unique_words, idf, unique_df
     except Exception as e:
         st.error(f"Error loading dataset: {e}")
@@ -326,7 +323,14 @@ def generate_response(query: str):
     answer, question, score = chatbot_reply(query)
     
     try:           
-        return f"**Question:** {question}\n\n**Answer (Score: {score}):** {answer}"
+        # display = f"**Question:** {question}\n\n**Answer (Score: {score:.4f}):** {answer}"
+        # display = f"**Answer (Score: {score:.4f}):** {answer}"
+        # return display
+        if score > 0.1:  # Good similarity score
+            return f"**Similarity Score: {score:.4f}**\n\n**Answer:** {answer}\n\n---\n\n**Corresponding Question:** {question}"
+        else:  # Low similarity, show with warning
+            return f"**⚠️ Low confidence match (Similarity Score: {score:.4f})**\n\n**Answer:** {answer}\n\n---\n\n**Corresponding Question:** {question}\n\n*Try rephrasing your question for better results.*"
+
         # return f"Found a related question '{best_match.get('Title', 'Unknown')}' but no detailed answer is available."
     except Exception as e:
         return f"Search error occurred: {str(e)}. Falling back to simple response: {query[::-1]}"
@@ -363,47 +367,14 @@ if "feedback_given" not in st.session_state:
 if "user_satisfied" not in st.session_state:
     st.session_state["user_satisfied"] = False
 
-# Display memory usage info and search statistics
-st.sidebar.header("📊 System Status")
-
-if df is not None and len(df) > 0:
-    memory_usage = df.memory_usage(deep=True).sum() / 1024**2
-    st.sidebar.metric("Dataset Memory Usage", f"{memory_usage:.1f} MB")
-    st.sidebar.metric("Dataset Size", f"{len(df):,} rows")
-    st.sidebar.metric("Available Columns", f"{len(df.columns)}")
-    
-    # Memory status indicator
-    if memory_usage < 10:
-        st.sidebar.success(f"🟢 Excellent memory usage")
-    elif memory_usage < 50:
-        st.sidebar.info(f"🟡 Good memory usage") 
-    else:
-        st.sidebar.warning(f"🟠 High memory usage")
-    
-    # Show column info
-    with st.sidebar.expander("Dataset Columns"):
-        for col in df.columns:
-            st.write(f"• {col}")
-            
-    st.sidebar.success("✅ Dataset loaded successfully")
-    
-    # Dataset options
-    with st.sidebar.expander("📁 Dataset Configuration"):
-        st.write("**Currently configured to use:**")
-        st.write("• `cleaned.csv`")
-        st.info("App is configured to download the full dataset from GCS.")
-        
-else:
-    st.sidebar.error("❌ Dataset not available")
-    st.sidebar.write("The system will use fallback responses.")
-    
 # Main interface
-st.title("StackBot - Memory Optimized")
+st.title("StackBot")
 
 # Add some example queries to help users
-st.markdown("**Try asking about:** *python arrays*, *javascript functions*, *error handling*, *data structures*")
+st.markdown("StackBot tries to find StackOverflow posts related to your query.")
+st.markdown("**Try asking about:** *python arrays*, *list comprehension*, *error handling*")
 
-user_query = st.text_input("Ask a question", key="user_query", on_change=text_update, placeholder="e.g., 'python list comprehension' or 'javascript async await'")
+user_query = st.text_input("Ask a question", key="user_query", on_change=text_update, placeholder="Press Enter to Run")
 
 # Display bad query counter
 if st.session_state["bad_query_count"] > 0:
@@ -444,3 +415,15 @@ else:
     # Show helpful message when no query yet
     if not st.session_state.get("user_query", "").strip():
         st.info("👆 Enter a programming question above to get started!")
+
+with st.expander("💡 How is the similarity score Determined"):
+    st.markdown("""
+                The similarity score is calculated using two different factors:  
+    1. TF-IDF  
+    2. Answer Question Ratio  
+We start by calculating a TF-IDF score for each 
+question-answer pair in our dataset. Then we use cosine similarity
+to determine query-pair similarity.
+We created a heuristic called the answer-question ratio as a way to further filter
+our answer. Our hypothesis is that a popular question and a good answer will
+have a similar amount of upvotes. """)
